@@ -235,50 +235,59 @@ public class PortalRunService {
 
             Page page = context.newPage();
 
-            PortalEngine engine = new PortalEngine(
-                    page, bindings, listBindings, manifest::step,
-                    stdinOperatorInput(), descriptor.isShadowMode());
+            // A step or scrape that throws would otherwise leave no screenshot
+            // and no trace (both are only written on the success path), so the
+            // S3 run folder held just manifest.json + network.har for the
+            // 2026-12-08 AutoPlanilla failure. Save both while the page is open.
+            try {
+                PortalEngine engine = new PortalEngine(
+                        page, bindings, listBindings, manifest::step,
+                        stdinOperatorInput(), descriptor.isShadowMode());
 
-            manifest.portal.sessionReused = PortalAuthService.login(
-                    engine, descriptor, context, page, manifest);
+                manifest.portal.sessionReused = PortalAuthService.login(
+                        engine, descriptor, context, page, manifest);
 
-            adapter.beforeSteps(descriptor, page, bindings, listBindings, credentials, manifest);
+                adapter.beforeSteps(descriptor, page, bindings, listBindings, credentials, manifest);
 
-            engine.runSteps(descriptor.baseUrl(), descriptor.steps());
+                engine.runSteps(descriptor.baseUrl(), descriptor.steps());
 
-            manifest.step("screenshot", "report.png");
-            page.screenshot(new Page.ScreenshotOptions()
-                    .setPath(runDir.resolve("report.png"))
-                    .setFullPage(true));
+                manifest.step("screenshot", "report.png");
+                page.screenshot(new Page.ScreenshotOptions()
+                        .setPath(runDir.resolve("report.png"))
+                        .setFullPage(true));
 
-            if (Boolean.parseBoolean(System.getProperty("fixture.capture", "false"))) {
-                Path fixturesDir = runDir.resolve("fixtures");
-                Files.createDirectories(fixturesDir);
-                Path fixtureFile = fixturesDir.resolve(descriptor.id() + "-post-steps.html");
-                Files.writeString(fixtureFile, page.content());
-                manifest.step("fixture-capture",
-                        fixtureFile.getFileName() + " (" + Files.size(fixtureFile) + " bytes)");
+                if (Boolean.parseBoolean(System.getProperty("fixture.capture", "false"))) {
+                    Path fixturesDir = runDir.resolve("fixtures");
+                    Files.createDirectories(fixturesDir);
+                    Path fixtureFile = fixturesDir.resolve(descriptor.id() + "-post-steps.html");
+                    Files.writeString(fixtureFile, page.content());
+                    manifest.step("fixture-capture",
+                            fixtureFile.getFileName() + " (" + Files.size(fixtureFile) + " bytes)");
+                }
+
+                manifest.step("scrape", fieldNames(descriptor));
+                PortalScraper scraper = new PortalScraper(page);
+                Map<String, String> scraped = scraper.scrape(descriptor.scrape());
+                List<Map<String, String>> scrapedRows = List.of();
+                PortalDescriptor.Scrape.RowSpec rows = descriptor.scrape() != null
+                        ? descriptor.scrape().rows()
+                        : null;
+                if (rows != null && rows.selector() != null) {
+                    scrapedRows = scraper.scrapeAllRows(
+                            rows.selector(), rows.columns(), rows.pagination());
+                    manifest.step("scrape-rows",
+                            rows.selector() + " -> " + scrapedRows.size() + " rows"
+                                    + (rows.pagination() != null ? " (paginated)" : ""));
+                }
+
+                manifest.finalUrl = page.url();
+                manifest.finalTitle = page.title();
+                manifest.status = adapter.captureToManifest(
+                        scraped, scrapedRows, bindings, credentials, manifest);
+            } catch (RuntimeException e) {
+                saveFailureEvidence(context, page, runDir, manifest);
+                throw e;
             }
-
-            manifest.step("scrape", fieldNames(descriptor));
-            PortalScraper scraper = new PortalScraper(page);
-            Map<String, String> scraped = scraper.scrape(descriptor.scrape());
-            List<Map<String, String>> scrapedRows = List.of();
-            PortalDescriptor.Scrape.RowSpec rows = descriptor.scrape() != null
-                    ? descriptor.scrape().rows()
-                    : null;
-            if (rows != null && rows.selector() != null) {
-                scrapedRows = scraper.scrapeAllRows(
-                        rows.selector(), rows.columns(), rows.pagination());
-                manifest.step("scrape-rows",
-                        rows.selector() + " -> " + scrapedRows.size() + " rows"
-                                + (rows.pagination() != null ? " (paginated)" : ""));
-            }
-
-            manifest.finalUrl = page.url();
-            manifest.finalTitle = page.title();
-            manifest.status = adapter.captureToManifest(
-                    scraped, scrapedRows, bindings, credentials, manifest);
 
             // Teardown (logout, etc.) — best-effort. The run is already done
             // and the envelope is already on disk; a logout failure must not
@@ -326,6 +335,31 @@ public class PortalRunService {
         }
 
         return new RunOutcome(runDir, manifest.status, null, upload.manifestUri(), upload.folderUri(), upload.files());
+    }
+
+    /**
+     * Best-effort evidence for a run that threw mid-flight: a full-page
+     * {@code failure.png} and the Playwright {@code trace.zip}, written to the
+     * run dir so the {@code finally} upload ships them to S3 with the manifest.
+     * Each part fails independently and never masks the original exception.
+     */
+    private static void saveFailureEvidence(BrowserContext context, Page page,
+                                            Path runDir, RunManifest manifest) {
+        try {
+            page.screenshot(new Page.ScreenshotOptions()
+                    .setPath(runDir.resolve("failure.png"))
+                    .setFullPage(true)
+                    .setTimeout(10_000));
+            manifest.step("failure-screenshot", "failure.png");
+        } catch (RuntimeException ex) {
+            log.warn("failure screenshot not saved: {}", ex.toString());
+        }
+        try {
+            context.tracing().stop(new Tracing.StopOptions()
+                    .setPath(runDir.resolve("trace.zip")));
+        } catch (RuntimeException ex) {
+            log.warn("failure trace not saved: {}", ex.toString());
+        }
     }
 
     /**

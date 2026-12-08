@@ -39,11 +39,17 @@ session:
 #                          a one-element params.planillas.
 #   params.planillaName  = visible label of the first planilla; manifest /
 #                          envelope context only. NOT used to drive the dropdown.
-#   params.from          = ISO start date, e.g. 2026-04-01 (the Start Date
-#                          input accepts ISO via .fill()). Bound from
+#   params.from          = ISO start date, e.g. 2026-04-01. Bound from
 #                          task.period.from in the capture envelope.
 #   params.to            = ISO end date, e.g. 2026-04-30. Bound from
 #                          task.period.to.
+#   params.fromDisplay / params.toDisplay
+#                        = the same dates as DD/MM/YYYY (01/04/2026), derived
+#                          by AutoplanillaAdapter.beforeSteps. The Start/End
+#                          Date fields take DD/MM/YYYY since AutoPlanilla's
+#                          date-format change; ISO input leaves them invalid
+#                          and Generate Report stays disabled (prod run
+#                          2026-12-08, businessKey 2026-11::1051).
 
 authSteps:
   # Selectors from the operator's Playwright codegen recording (May 2026).
@@ -110,18 +116,51 @@ steps:
         selector: '[role="option"][data-value="${planilla.id}"] input[type="checkbox"]'
 
   # Close the dropdown by clicking the MUI backdrop (clicking outside the
-  # popup). The subsequent fill on Start Date is not sufficient — the
+  # popup). Interacting with the next control is not sufficient — the
   # backdrop intercepts all outside clicks while the multi-select is open.
   - action: click
     selector: '.MuiBackdrop-root'
 
+  # Report view switches. The scrape below reads the standard layout of the
+  # full roster, so both must be OFF before generating. They run BEFORE the
+  # date fills: the dates were seen blank with Compliance view on, so a
+  # toggle may reset them.
+  #   - "Compliance view" re-lays the columns (Identification | CCSS Insured
+  #     Number | Employee | ...): td:nth-child(2) would read the insured number
+  #     as the employee name.
+  #   - "Show only changed salaries" filters the rows, so employees[] and the
+  #     footer totals would cover only part of the planilla.
+  # Each switch is an MUI Switch inside its FormControlLabel <label>, so the
+  # checkbox is found by the label text. `when` only clicks a switch that is
+  # on; the `expect` that follows requires exactly one switch that is now off,
+  # so a renamed or restructured switch fails the run here instead of
+  # returning a wrongly-shaped capture.
+  - action: when
+    selector: 'label:has-text("Compliance view") input[type="checkbox"]:checked'
+    steps:
+      - action: click
+        selector: 'label:has-text("Compliance view") input[type="checkbox"]'
+  - action: expect
+    selector: 'label:has-text("Compliance view") input[type="checkbox"]:not(:checked)'
+    hasCount: 1
+
+  - action: when
+    selector: 'label:has-text("Show only changed salaries") input[type="checkbox"]:checked'
+    steps:
+      - action: click
+        selector: 'label:has-text("Show only changed salaries") input[type="checkbox"]'
+  - action: expect
+    selector: 'label:has-text("Show only changed salaries") input[type="checkbox"]:not(:checked)'
+    hasCount: 1
+
+  # Start/End Date are DD/MM/YYYY masks — see params.fromDisplay above.
   - action: fill
     selector: 'role=textbox[name="Start Date"]'
-    value: "${params.from}"
+    value: "${params.fromDisplay}"
 
   - action: fill
     selector: 'role=textbox[name="End Date"]'
-    value: "${params.to}"
+    value: "${params.toDisplay}"
 
   - action: click
     selector: 'role=button[name="Generate Report"]'

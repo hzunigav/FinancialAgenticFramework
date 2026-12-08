@@ -16,6 +16,7 @@ import com.neoproc.financialagent.worker.portal.AutoplanillaMapper;
 import com.neoproc.financialagent.worker.portal.PortalDescriptor;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +41,7 @@ final class AutoplanillaAdapter extends AbstractCaptureAdapter {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<List<Planilla>> PLANILLA_LIST = new TypeReference<>() {};
+    private static final DateTimeFormatter DISPLAY_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     @Override
     public void beforeSteps(PortalDescriptor descriptor,
@@ -64,6 +66,13 @@ final class AutoplanillaAdapter extends AbstractCaptureAdapter {
             rows.add(row);
         }
         listBindings.put("params.planillas", rows);
+
+        // The report's Start/End Date fields take DD/MM/YYYY. Typing the ISO
+        // period (2026-11-01) leaves them invalid and Generate Report stays
+        // disabled, so the descriptor fills these instead of params.from/to.
+        bindings.put("params.fromDisplay", displayDate(require(bindings, "params.from")));
+        bindings.put("params.toDisplay", displayDate(require(bindings, "params.to")));
+
         manifest.step("multi-select",
                 planillas.size() + " planilla(s): "
                         + planillas.stream().map(Planilla::id).collect(Collectors.joining(", ")));
@@ -147,6 +156,10 @@ final class AutoplanillaAdapter extends AbstractCaptureAdapter {
         throw new IllegalStateException(
                 "autoplanilla capture requires params.planillasJson or "
                         + "params.planillaId / params.planillaName");
+    }
+
+    static String displayDate(String isoDate) {
+        return LocalDate.parse(isoDate).format(DISPLAY_DATE);
     }
 
     /** Human-readable label for the manifest + CLI-fallback businessKey. */
